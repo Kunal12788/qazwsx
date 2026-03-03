@@ -15,6 +15,7 @@ import { DeliveryManagement } from './pages/DeliveryManagement';
 import { SecurityCenter } from './pages/SecurityCenter';
 import { QrCodeGenerator } from './pages/QrCodeGenerator'; // New Import
 import DeliveryScanner from './pages/DeliveryScanner'; // New Import
+import { SignUp } from './pages/SignUp'; // New Import
 import { UserRole } from './types';
 import { motion, AnimatePresence, Variants } from 'framer-motion';
 import { Gem, ShieldCheck, Activity, Globe, Server, Lock } from 'lucide-react';
@@ -209,7 +210,7 @@ const AppContent: React.FC = () => {
     }
   };
 
-  const isPublicRoute = currentHash.includes('#delivery-scan/');
+  const isPublicRoute = currentHash.includes('#delivery-scan/') || currentHash === '#signup';
 
   return (
     <>
@@ -234,7 +235,9 @@ const AppContent: React.FC = () => {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5 }}
           >
-             {isPublicRoute ? renderPage() : (
+             {isPublicRoute ? (
+               currentHash === '#signup' ? <SignUp /> : renderPage()
+             ) : (
                <Layout>
                  {renderPage()}
                </Layout>

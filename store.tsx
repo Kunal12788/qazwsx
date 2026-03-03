@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, Product, Customer, AuditLog, BillingRecord, GlobalSettings, UserRole, ProductStatus, DeliveryPackage, AppNotification, TagItem, CostRateHistory, MaterialType, TaxMode, PasswordResetRequest } from './types';
 import { MOCK_USERS, MOCK_CUSTOMERS, INITIAL_PRODUCTS } from './constants';
+import { supabase } from './src/lib/supabase';
 
 interface AppState {
   currentUser: User | null;
@@ -27,7 +28,10 @@ interface CustomerRegistrationData {
 }
 
 interface AppContextType extends AppState {
-  login: (email: string, deviceInfo: string, passwordInput?: string) => { success: boolean; message?: string };
+  login: (email: string, deviceInfo: string) => Promise<{ success: boolean; message?: string }>;
+  verifyCredentials: (email: string, passwordInput: string) => Promise<{ success: boolean; message?: string; user?: User }>;
+  verifySupabaseOtp: (email: string, token: string) => Promise<{ success: boolean; message?: string }>;
+  signUp: (name: string, email: string, passwordInput: string, role: UserRole) => Promise<{ success: boolean; message?: string }>;
   logout: () => void;
   setSessionContext: (material: MaterialType, taxMode: TaxMode) => void;
   setSelectedMaterial: (material: MaterialType | null) => void;
@@ -95,30 +99,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [selectedMaterial, setSelectedMaterial] = useState<MaterialType | null>(null);
   const [selectedTaxMode, setSelectedTaxMode] = useState<TaxMode | null>(null);
+  const [loading, setLoading] = useState(true);
   
-  // Initialize mock users with default login stats and dummy passwords
-  const [users, setUsers] = useState<User[]>(MOCK_USERS.map(u => ({
-    ...u,
-    password: 'password123', // Default mock password for existing users
-    loginCount: Math.floor(Math.random() * 50) + 1,
-    lastDevice: Math.random() > 0.5 ? 'Windows 10' : 'macOS',
-    lastLoginAt: new Date(Date.now() - Math.random() * 1000000000).toISOString(),
-    unauthorizedAttempts: 0
-  })));
-  
-  // "Database" States
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS.map(p => ({
-    ...p,
-    material: 'GOLD', // Default legacy data to GOLD
-    taxMode: 'GST'    // Default legacy data to GST
-  })));
-  const [customers, setCustomers] = useState<Customer[]>(MOCK_CUSTOMERS.map(c => ({
-    ...c,
-    gstin: '27AAAAA0000A1Z5', // Mock GST for existing data
-    pan: 'ABCDE1234F', // Mock PAN for existing data
-    pincode: '400001',
-    landmark: 'Near Central Park'
-  })));
+  // Initialize state with empty arrays, will be populated from Supabase
+  const [users, setUsers] = useState<User[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [billingRecords, setBillingRecords] = useState<BillingRecord[]>([]);
   const [deliveryPackages, setDeliveryPackages] = useState<DeliveryPackage[]>([]);
@@ -128,46 +114,148 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [generatedTagsHistory, setGeneratedTagsHistory] = useState<TagItem[]>([]);
   const [passwordResetRequests, setPasswordResetRequests] = useState<PasswordResetRequest[]>([]);
   
-  // DEFAULT WORKING HOURS OFF
-  const [settings, setSettings] = useState<GlobalSettings>(() => {
-    const saved = localStorage.getItem('appSettings');
-    const defaultSettings = { 
-      goldRatePer10Gm: 72000,
-      silverRatePer10Gm: 900,
-      isWorkingHoursActive: false,
-      accessControl: {
-        goldAdminEnabled: true,
-        silverAdminEnabled: true
-      },
-      standardMakingRatePlain: 0,
-      standardMakingRateStone: 0,
-      costGstPercent: 0,
-      costHistory: []
+  const defaultSettings: GlobalSettings = { 
+    goldRatePer10Gm: 72000,
+    silverRatePer10Gm: 900,
+    isWorkingHoursActive: false,
+    accessControl: {
+      goldAdminEnabled: true,
+      silverAdminEnabled: true
+    },
+    standardMakingRatePlain: 0,
+    standardMakingRateStone: 0,
+    costGstPercent: 0,
+    costHistory: []
+  };
+
+  const [settings, setSettings] = useState<GlobalSettings>(defaultSettings);
+
+  // Fetch data from Supabase on mount
+  useEffect(() => {
+    const fetchData = async () => {
+      setLoading(true);
+      try {
+        const [
+          { data: usersData },
+          { data: productsData },
+          { data: customersData },
+          { data: logsData },
+          { data: billsData },
+          { data: packagesData },
+          { data: resetRequestsData },
+          { data: settingsData }
+        ] = await Promise.all([
+          supabase.from('users').select('*'),
+          supabase.from('products').select('*'),
+          supabase.from('customers').select('*'),
+          supabase.from('audit_logs').select('*'),
+          supabase.from('billing_records').select('*'),
+          supabase.from('delivery_packages').select('*'),
+          supabase.from('password_reset_requests').select('*'),
+          supabase.from('settings').select('*').single()
+        ]);
+
+        if (usersData) setUsers(usersData);
+        if (productsData) setProducts(productsData);
+        else setProducts(INITIAL_PRODUCTS);
+        if (customersData) setCustomers(customersData);
+        else setCustomers(MOCK_CUSTOMERS);
+
+        if (logsData) setAuditLogs(logsData);
+        if (billsData) setBillingRecords(billsData);
+        if (packagesData) setDeliveryPackages(packagesData);
+        if (resetRequestsData) setPasswordResetRequests(resetRequestsData);
+        if (settingsData) setSettings(settingsData);
+        
+        // If no settings found, initialize with defaults
+        if (!settingsData) {
+          const { data: newSettings, error: settingsError } = await supabase.from('settings').insert([defaultSettings]).select().single();
+          if (newSettings) {
+            setSettings(newSettings);
+          } else {
+            console.warn('Failed to insert settings into Supabase, falling back to local state.', settingsError);
+          }
+        }
+
+        // If no users found, seed with mock users (optional, but helpful for first run)
+        if (!usersData || usersData.length === 0) {
+          const seededUsers = MOCK_USERS.map(u => ({
+            ...u,
+            password: u.role === UserRole.SUPER_ADMIN ? 'qaz@123' : 'password123',
+            verified: true,
+            joinedAt: new Date().toISOString()
+          }));
+          // Add the specific user requested by the user
+          if (!seededUsers.find(u => u.email === 'k7574750@gmail.com')) {
+            seededUsers.push({
+              id: 'user-' + Date.now(),
+              name: 'Primary Admin',
+              email: 'k7574750@gmail.com',
+              role: UserRole.SUPER_ADMIN,
+              password: 'qaz@123',
+              verified: true,
+              joinedAt: new Date().toISOString()
+            });
+          }
+          const { data: newUsers, error: insertError } = await supabase.from('users').insert(seededUsers).select();
+          if (newUsers) {
+            setUsers(newUsers);
+          } else {
+            console.warn('Failed to insert users into Supabase, falling back to local state.', insertError);
+            setUsers(seededUsers);
+          }
+        } else {
+          // Ensure k7574750@gmail.com exists even if database is already populated
+          const hasSuperAdmin = usersData.find(u => u.email === 'k7574750@gmail.com');
+          if (!hasSuperAdmin) {
+            const superAdmin = {
+              id: 'user-' + Date.now(),
+              name: 'Primary Admin',
+              email: 'k7574750@gmail.com',
+              role: UserRole.SUPER_ADMIN,
+              password: 'qaz@123',
+              verified: true,
+              joinedAt: new Date().toISOString()
+            };
+            const { data: newAdmin, error } = await supabase.from('users').insert([superAdmin]).select();
+            if (newAdmin) {
+               setUsers([...usersData, ...newAdmin]);
+            } else {
+               setUsers([...usersData, superAdmin]);
+            }
+          } else if (hasSuperAdmin.password !== 'qaz@123') {
+             // Update password in DB if it's different
+             await supabase.from('users').update({ password: 'qaz@123' }).eq('email', 'k7574750@gmail.com');
+             setUsers(usersData.map(u => u.email === 'k7574750@gmail.com' ? { ...u, password: 'qaz@123' } : u));
+          }
+        }
+
+      } catch (error) {
+        console.error('Error fetching data from Supabase:', error);
+      } finally {
+        setLoading(false);
+      }
     };
 
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return {
-          ...defaultSettings,
-          ...parsed,
-          accessControl: {
-            ...defaultSettings.accessControl,
-            ...(parsed.accessControl || {})
-          }
-        };
-      } catch (e) {
-        console.error("Failed to parse settings", e);
-        return defaultSettings;
-      }
-    }
-    return defaultSettings;
-  });
+    fetchData();
 
-  // Persist settings whenever they change
-  useEffect(() => {
-    localStorage.setItem('appSettings', JSON.stringify(settings));
-  }, [settings]);
+    // Set up real-time subscriptions
+    const productsSubscription = supabase.channel('products-changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, (payload) => {
+        if (payload.eventType === 'INSERT') {
+          setProducts(prev => [...prev, payload.new as Product]);
+        } else if (payload.eventType === 'UPDATE') {
+          setProducts(prev => prev.map(p => p.id === payload.new.id ? payload.new as Product : p));
+        } else if (payload.eventType === 'DELETE') {
+          setProducts(prev => prev.filter(p => p.id === payload.old.id));
+        }
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(productsSubscription);
+    };
+  }, []);
 
   // ... (existing effects)
 
@@ -292,7 +380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return 1.0; // Default fallback
   };
 
-  const logAction = (action: string, details: string) => {
+  const logAction = async (action: string, details: string) => {
     const performer = currentUser ? currentUser.name : 'SYSTEM';
     const role = currentUser ? currentUser.role : UserRole.SUPER_ADMIN;
     
@@ -308,6 +396,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       details,
       status: requiresResolution ? 'OPEN' : 'RESOLVED' // Set initial status
     };
+    
+    await supabase.from('audit_logs').insert([newLog]);
     setAuditLogs(prev => [newLog, ...prev]);
   };
 
@@ -320,7 +410,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification('Incident Resolved', 'Security concern has been marked as resolved.', 'success');
   };
 
-  const login = (email: string, deviceInfo: string, passwordInput: string = 'password123') => {
+  const verifyCredentials = async (email: string, passwordInput: string) => {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password: passwordInput });
+    
+    let userExists = users.find(u => u.email === email);
+
+    if (error) {
+      // Auto-signup mock users if they exist in public.users
+      if (userExists && userExists.password === passwordInput) {
+         const { data: signUpData, error: signUpError } = await supabase.auth.signUp({ email, password: passwordInput });
+         if (signUpError) {
+            if (signUpError.message.includes('already registered')) {
+               return { success: false, message: error.message }; // Return original sign in error
+            }
+            return { success: false, message: signUpError.message };
+         }
+         // Try signing in again
+         const { error: retryError } = await supabase.auth.signInWithPassword({ email, password: passwordInput });
+         if (retryError) {
+             // If signup successful but requires email confirmation, session might be null
+             // We bypass for demo purposes if we know they are a mock user
+             return { success: true, user: userExists };
+         }
+         return { success: true, user: userExists };
+      }
+      return { success: false, message: error.message };
+    }
+    
+    if (!userExists) {
+       return { success: false, message: 'User profile not found.' };
+    }
+
+    // Send OTP for 2FA
+    const { error: otpError } = await supabase.auth.signInWithOtp({ email });
+    if (otpError) {
+       console.error('Failed to send OTP:', otpError);
+       // We still return success so they can try the fallback or if they already have an OTP
+    }
+
+    return { success: true, user: userExists };
+  };
+
+  const verifySupabaseOtp = async (email: string, token: string) => {
+    // Try to verify as a login OTP first
+    let { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'email' });
+    
+    // If that fails, it might be a signup confirmation OTP
+    if (error) {
+      const { data: signupData, error: signupError } = await supabase.auth.verifyOtp({ email, token, type: 'signup' });
+      if (signupError) {
+         return { success: false, message: error.message }; // Return original error
+      }
+      data = signupData;
+    }
+    
+    return { success: true };
+  };
+
+  const signUp = async (name: string, email: string, passwordInput: string, role: UserRole) => {
+    // 1. Check if user already exists in local state
+    if (users.find(u => u.email === email)) {
+      return { success: false, message: 'User with this email already exists.' };
+    }
+
+    // 2. Sign up with Supabase Auth
+    const { data, error } = await supabase.auth.signUp({ email, password: passwordInput });
+    
+    if (error) {
+      return { success: false, message: error.message };
+    }
+
+    // 3. Create user profile in public.users
+    const newUser: User = {
+      id: data.user?.id || 'user-' + Date.now(), // Fallback to local ID if auth fails but we still want to proceed locally
+      name,
+      email,
+      role,
+      password: passwordInput, // Store password for mock compatibility, though not recommended in real apps
+      verified: false, // Require admin approval
+      joinedAt: new Date().toISOString()
+    };
+
+    const { data: insertedUser, error: insertError } = await supabase.from('users').insert([newUser]).select().single();
+
+    if (insertError) {
+      console.error('Failed to insert user into Supabase:', insertError);
+      // Fallback to local state
+      setUsers(prev => [...prev, newUser]);
+    } else if (insertedUser) {
+      setUsers(prev => [...prev, insertedUser]);
+    }
+
+    addNotification('Registration Successful', 'Your account has been created and is pending admin approval.', 'success');
+    return { success: true, message: 'Registration successful. Please wait for admin approval.' };
+  };
+
+  const login = async (email: string, deviceInfo: string) => {
     const userIndex = users.findIndex(u => u.email === email);
     const user = users[userIndex];
 
@@ -346,14 +531,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return { success: false, message: 'Invalid credentials.' }; // Generic error as requested
       }
       
-      // 4. Check Password
-      const storedPassword = user.password || 'password123';
-      if (passwordInput !== storedPassword && passwordInput !== '1234') { 
-         if (passwordInput !== storedPassword) {
-             return { success: false, message: 'Invalid Password' };
-         }
-      }
-
       // 4. Handle Restricted Admin Context
       let autoMaterial: MaterialType | null = null;
       let autoTaxMode: TaxMode | null = null;
@@ -375,6 +552,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unauthorizedAttempts: 0 // Reset security alerts on successful login
       };
 
+      // Update User in Supabase
+      await supabase.from('users').update(updatedUser).eq('id', user.id);
+
       // Update Users Array
       const newUsers = [...users];
       newUsers[userIndex] = updatedUser;
@@ -390,6 +570,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSelectedTaxMode(autoTaxMode); 
       }
 
+      logAction('LOGIN', `User logged in from ${deviceInfo}`);
       return { success: true };
     }
     return { success: false, message: 'Invalid credentials.' };
@@ -515,7 +696,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logAction('USER_SIGNUP', `New user signup: ${name} (${role}) - Pending Verification`);
   };
 
-  const addAdmin = (name: string, email: string, role: UserRole, taxMode: 'GST' | 'NON_GST' | 'BOTH' = 'BOTH') => {
+  const addAdmin = async (name: string, email: string, role: UserRole, taxMode: 'GST' | 'NON_GST' | 'BOTH' = 'BOTH') => {
     const newUser: User = {
       id: Math.random().toString(36).substr(2, 9),
       name,
@@ -527,11 +708,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       joinedAt: new Date().toISOString(),
       loginCount: 0
     };
+    
+    await supabase.from('users').insert([newUser]);
     setUsers(prev => [...prev, newUser]);
     logAction('ADMIN_ADDED', `Super Admin created new user: ${name} as ${role} (${taxMode})`);
   };
 
-  const addCustomer = (name: string, email: string, phone: string, address: string, city: string, pincode: string, landmark: string, gstin: string, pan: string) => {
+  const addCustomer = async (name: string, email: string, phone: string, address: string, city: string, pincode: string, landmark: string, gstin: string, pan: string) => {
     const newId = Math.random().toString(36).substr(2, 9);
     
     const newUser: User = {
@@ -561,6 +744,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       joinedAt: new Date().toISOString(),
       totalGoldInventory: 0
     };
+
+    await Promise.all([
+      supabase.from('users').insert([newUser]),
+      supabase.from('customers').insert([newCustomer])
+    ]);
 
     setUsers(prev => [...prev, newUser]);
     setCustomers(prev => [...prev, newCustomer]);
@@ -602,13 +790,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logAction('ADMIN_TRANSFER', `Transferred active work and history from ${oldAdmin.name} to ${newAdmin.name}.`);
   };
 
-  const addProduct = (product: Product) => {
+  const addProduct = async (product: Product) => {
+    await supabase.from('products').insert([product]);
     setProducts(prev => [product, ...prev]);
     logAction('STOCK_INTAKE', `Added product Barcode: ${product.barcodeId}, Weight: ${product.goldWeight}g`);
     addNotification('Stock Added', `Product ${product.barcodeId} added to inventory.`, 'success');
   };
 
-  const updateProduct = (id: string, updates: Partial<Product>) => {
+  const updateProduct = async (id: string, updates: Partial<Product>) => {
+    await supabase.from('products').update(updates).eq('id', id);
     setProducts(prev => prev.map(p => p.id === id ? { ...p, ...updates } : p));
   };
 
@@ -648,9 +838,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const createBill = (record: BillingRecord) => {
-    setBillingRecords(prev => [record, ...prev]);
-    
+  const createBill = async (record: BillingRecord) => {
     const itemIds = record.items.map(i => i.productId);
     
     // Auto-dispatch logic
@@ -664,6 +852,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dispatchedAt: new Date().toISOString(),
         dispatchedBy: currentUser?.name || 'System'
     };
+
+    await Promise.all([
+      supabase.from('billing_records').insert([record]),
+      supabase.from('delivery_packages').insert([newPackage]),
+      supabase.from('products').update({ status: ProductStatus.DISPATCHED }).in('id', itemIds)
+    ]);
+
+    setBillingRecords(prev => [record, ...prev]);
     setDeliveryPackages(prev => [newPackage, ...prev]);
 
     // Update all items in this bill to DISPATCHED status (skip BILLED)
@@ -675,77 +871,95 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification('Bill Generated', `Invoice created & Package ${groupQrId} dispatched.`, 'success');
   };
 
-  const settleBillPayment = (billId: string, mode: 'UPI' | 'RTGS' | 'CHEQUE' | 'CASH' | 'OTHER') => {
-    setBillingRecords(prev => prev.map(b => {
-      if (b.id === billId) {
-        const updated = { 
-          ...b, 
-          paymentReceived: true,
-          paymentMode: mode
-        };
-        updated.status = updated.paymentReceived && updated.goldReceived ? 'COMPLETED' : 'PENDING';
-        
-        if (updated.status === 'COMPLETED') {
-           // Update all products to COMPLETED
-           const itemIds = updated.items.map(i => i.productId);
-           setProducts(currentProds => currentProds.map(p => itemIds.includes(p.id) ? { ...p, status: ProductStatus.COMPLETED } : p));
-           logAction('TRANSACTION_COMPLETE', `Bill ${billId} Fully Settled`);
-           addNotification('Transaction Complete', `Bill ${billId} fully settled.`, 'success');
-        }
-        return updated;
-      }
-      return b;
-    }));
+  const settleBillPayment = async (billId: string, mode: 'UPI' | 'RTGS' | 'CHEQUE' | 'CASH' | 'OTHER') => {
+    const bill = billingRecords.find(b => b.id === billId);
+    if (!bill) return;
+
+    const updated = { 
+      ...bill, 
+      paymentReceived: true,
+      paymentMode: mode
+    };
+    updated.status = updated.paymentReceived && updated.goldReceived ? 'COMPLETED' : 'PENDING';
+    
+    const itemIds = updated.items.map(i => i.productId);
+
+    if (updated.status === 'COMPLETED') {
+      await Promise.all([
+        supabase.from('billing_records').update(updated).eq('id', billId),
+        supabase.from('products').update({ status: ProductStatus.COMPLETED }).in('id', itemIds)
+      ]);
+      setProducts(currentProds => currentProds.map(p => itemIds.includes(p.id) ? { ...p, status: ProductStatus.COMPLETED } : p));
+      logAction('TRANSACTION_COMPLETE', `Bill ${billId} Fully Settled`);
+      addNotification('Transaction Complete', `Bill ${billId} fully settled.`, 'success');
+    } else {
+      await supabase.from('billing_records').update(updated).eq('id', billId);
+    }
+
+    setBillingRecords(prev => prev.map(b => b.id === billId ? updated : b));
     logAction('PAYMENT_RECEIVED', `Payment received via ${mode} for Bill ${billId}`);
     addNotification('Payment Received', `Received payment via ${mode}`, 'info');
   };
 
-  const toggleBillGold = (billId: string) => {
-    setBillingRecords(prev => prev.map(b => {
-      if (b.id === billId) {
-        const updated = { ...b, goldReceived: !b.goldReceived };
-        updated.status = updated.paymentReceived && updated.goldReceived ? 'COMPLETED' : 'PENDING';
-        
-        if (updated.status === 'COMPLETED') {
-           // Update all products to COMPLETED
-           const itemIds = updated.items.map(i => i.productId);
-           setProducts(currentProds => currentProds.map(p => itemIds.includes(p.id) ? { ...p, status: ProductStatus.COMPLETED } : p));
-           logAction('TRANSACTION_COMPLETE', `Bill ${billId} Fully Settled`);
-           addNotification('Transaction Complete', `Bill ${billId} fully settled.`, 'success');
-        }
-        return updated;
-      }
-      return b;
-    }));
+  const toggleBillGold = async (billId: string) => {
+    const bill = billingRecords.find(b => b.id === billId);
+    if (!bill) return;
+
+    const updated = { ...bill, goldReceived: !bill.goldReceived };
+    updated.status = updated.paymentReceived && updated.goldReceived ? 'COMPLETED' : 'PENDING';
+    
+    const itemIds = updated.items.map(i => i.productId);
+
+    if (updated.status === 'COMPLETED') {
+      await Promise.all([
+        supabase.from('billing_records').update(updated).eq('id', billId),
+        supabase.from('products').update({ status: ProductStatus.COMPLETED }).in('id', itemIds)
+      ]);
+      setProducts(currentProds => currentProds.map(p => itemIds.includes(p.id) ? { ...p, status: ProductStatus.COMPLETED } : p));
+      logAction('TRANSACTION_COMPLETE', `Bill ${billId} Fully Settled`);
+      addNotification('Transaction Complete', `Bill ${billId} fully settled.`, 'success');
+    } else {
+      await supabase.from('billing_records').update(updated).eq('id', billId);
+    }
+
+    setBillingRecords(prev => prev.map(b => b.id === billId ? updated : b));
   };
 
-  const updateGoldRate = (rate: number) => {
+  const updateGoldRate = async (rate: number) => {
+    let newSettings: GlobalSettings;
     if (selectedMaterial === 'SILVER') {
-        setSettings({ ...settings, silverRatePer10Gm: rate });
+        newSettings = { ...settings, silverRatePer10Gm: rate };
         logAction('RATE_UPDATE', `Silver rate updated to ${rate}`);
         addNotification('Silver Rate Updated', `New rate: ₹${rate}`, 'info');
     } else {
-        setSettings({ ...settings, goldRatePer10Gm: rate });
+        newSettings = { ...settings, goldRatePer10Gm: rate };
         logAction('RATE_UPDATE', `Gold rate updated to ${rate}`);
         addNotification('Gold Rate Updated', `New rate: ₹${rate}`, 'info');
     }
+    
+    await supabase.from('settings').update(newSettings).eq('id', (settings as any).id || 1);
+    setSettings(newSettings);
   };
 
-  const updateCompanyDetails = (name: string, logo: string, gst?: string, email?: string, phone?: string, address?: string) => {
-    setSettings(prev => ({ 
-      ...prev, 
+  const updateCompanyDetails = async (name: string, logo: string, gst?: string, email?: string, phone?: string, address?: string) => {
+    const newSettings = { 
+      ...settings, 
       companyName: name, 
       companyLogo: logo,
       companyGst: gst,
       companyEmail: email,
       companyPhone: phone,
       companyAddress: address
-    }));
+    };
+    
+    await supabase.from('settings').update(newSettings).eq('id', (settings as any).id || 1);
+    setSettings(newSettings);
     logAction('COMPANY_UPDATE', `Company details updated: ${name}`);
     addNotification('Settings Updated', 'Company details saved successfully.', 'success');
   };
 
-  const bulkUpdateProductStatus = (productIds: string[], status: ProductStatus) => {
+  const bulkUpdateProductStatus = async (productIds: string[], status: ProductStatus) => {
+    await supabase.from('products').update({ status }).in('id', productIds);
     setProducts(prev => prev.map(p => productIds.includes(p.id) ? { ...p, status } : p));
     logAction('BULK_STATUS_CHANGE', `Super Admin moved ${productIds.length} items to ${status}`);
     addNotification('Bulk Status Update', `${productIds.length} items updated to ${status}.`, 'info');
@@ -816,23 +1030,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // --- WORKFORCE OPS ---
-  const toggleWorkingHours = (isActive: boolean) => {
-    setSettings(prev => ({ ...prev, isWorkingHoursActive: isActive }));
+  const toggleWorkingHours = async (isActive: boolean) => {
+    const newSettings = { ...settings, isWorkingHoursActive: isActive };
+    await supabase.from('settings').update(newSettings).eq('id', (settings as any).id || 1);
+    setSettings(newSettings);
     logAction('SYSTEM_STATUS_CHANGE', `Operational Status changed to: ${isActive ? 'LIVE / OPEN' : 'OFFLINE / CLOSED'}`);
   };
 
-  const toggleAccessControl = (role: 'GOLD' | 'SILVER', enabled: boolean) => {
-    setSettings(prev => {
-      const currentAccess = prev.accessControl || { goldAdminEnabled: true, silverAdminEnabled: true };
-      return {
-        ...prev,
-        accessControl: {
-          ...currentAccess,
-          goldAdminEnabled: role === 'GOLD' ? enabled : currentAccess.goldAdminEnabled,
-          silverAdminEnabled: role === 'SILVER' ? enabled : currentAccess.silverAdminEnabled
-        }
-      };
-    });
+  const toggleAccessControl = async (role: 'GOLD' | 'SILVER', enabled: boolean) => {
+    const currentAccess = settings.accessControl || { goldAdminEnabled: true, silverAdminEnabled: true };
+    const newSettings = {
+      ...settings,
+      accessControl: {
+        ...currentAccess,
+        goldAdminEnabled: role === 'GOLD' ? enabled : currentAccess.goldAdminEnabled,
+        silverAdminEnabled: role === 'SILVER' ? enabled : currentAccess.silverAdminEnabled
+      }
+    };
+    
+    await supabase.from('settings').update(newSettings).eq('id', (settings as any).id || 1);
+    setSettings(newSettings);
     logAction('ACCESS_CONTROL_CHANGE', `Emergency Access for ${role} Admin set to: ${enabled ? 'ENABLED' : 'DISABLED'}`);
     addNotification('Access Updated', `${role} Admin access is now ${enabled ? 'Active' : 'Revoked'}.`, enabled ? 'success' : 'warning');
     
@@ -946,6 +1163,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       generatedTagsHistory,
       passwordResetRequests, // Add to context value
       login,
+      verifyCredentials,
+      verifySupabaseOtp,
+      signUp,
       logout,
       setSessionContext,
       setSelectedMaterial,

@@ -6,7 +6,7 @@ export const MOCK_USERS: User[] = [
   { id: 'u2', name: 'Bob Allot', email: 'allot@aurum.com', role: UserRole.ALLOTMENT_ADMIN, verified: true, joinedAt: new Date().toISOString() },
   { id: 'u3', name: 'Charlie Bill', email: 'bill@aurum.com', role: UserRole.BILLING_ADMIN, verified: true, joinedAt: new Date().toISOString() },
   { id: 'u4', name: 'Grace Delivery', email: 'delivery@aurum.com', role: UserRole.DELIVERY_ADMIN, verified: true, joinedAt: new Date().toISOString() }, 
-  { id: 'u5', name: 'Eve Super', email: 'super@aurum.com', role: UserRole.SUPER_ADMIN, verified: true, joinedAt: new Date().toISOString() },
+  { id: 'u5', name: 'Eve Super', email: 'k7574750@gmail.com', role: UserRole.SUPER_ADMIN, verified: true, joinedAt: new Date().toISOString() },
   { id: 'u6', name: 'Frank Customer', email: 'cust@gmail.com', role: UserRole.CUSTOMER, verified: true, joinedAt: new Date().toISOString() },
   { id: 'u7', name: 'Quinn QR', email: 'qr@aurum.com', role: UserRole.QR_MANAGER, verified: true, joinedAt: new Date().toISOString() },
   { id: 'u8', name: 'Tanya Entry', email: 'entry@aurum.com', role: UserRole.TAG_ENTRY_ADMIN, verified: true, joinedAt: new Date().toISOString() },

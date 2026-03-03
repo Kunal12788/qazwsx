@@ -6,7 +6,7 @@ import { UserRole, MaterialType, TaxMode } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export const Login: React.FC = () => {
-  const { login, users, logAction, settings, recordUnauthorizedAttempt, setSessionContext, requestPasswordReset, submitPasswordReset } = useAppStore(); // Get users to pre-validate email & settings for Working Time
+  const { login, verifyCredentials, verifySupabaseOtp, users, logAction, settings, recordUnauthorizedAttempt, setSessionContext, requestPasswordReset, submitPasswordReset } = useAppStore(); // Get users to pre-validate email & settings for Working Time
   const [authStep, setAuthStep] = useState<'CREDENTIALS' | 'OTP' | 'MATERIAL_SELECT' | 'TAX_MODE_SELECT' | 'FORGOT_PASSWORD' | 'RESET_OTP'>('CREDENTIALS');
   
   // Form States
@@ -121,14 +121,10 @@ export const Login: React.FC = () => {
     setLoading(true);
     setError('');
     
-    // Simulate API Check
-    setTimeout(() => {
-      const userExists = users.find(u => u.email === email);
-      
-      // REAL SECURITY CHECK: Compare entered password strictly against stored user password
-      const isValidUser = userExists && userExists.password === password;
-
-      if (isValidUser) {
+    const result = await verifyCredentials(email, password);
+    
+    if (result.success && result.user) {
+        const userExists = result.user;
         // --- WORKING TIME CHECK ---
         // If user is NOT Super Admin and NOT Customer, check if working hours are active
         if (userExists.role !== UserRole.SUPER_ADMIN && userExists.role !== UserRole.CUSTOMER) {
@@ -144,7 +140,7 @@ export const Login: React.FC = () => {
 
         setLoading(false);
         setAuthStep('OTP');
-      } else {
+    } else {
         setLoading(false);
         const newFailCount = failedAttempts + 1;
         setFailedAttempts(newFailCount);
@@ -155,10 +151,9 @@ export const Login: React.FC = () => {
            logAction('SECURITY_ALERT', `Multiple failed login attempts detected for ${email} from ${device}. Possible brute force.`);
            setError('Security Lockout: Suspicious activity reported to Super Admin.');
         } else {
-           setError('Access Denied: Invalid Enterprise ID or Passkey.');
+           setError(result.message || 'Access Denied: Invalid Enterprise ID or Passkey.');
         }
-      }
-    }, 1000); 
+    }
   };
 
   // Step 2: Verify OTP
@@ -167,30 +162,40 @@ export const Login: React.FC = () => {
     setLoading(true);
     setError('');
 
-    // Simulate Network Verification
-    setTimeout(() => {
-      if (otp === '7890') { // Hardcoded 4-digit special code
-        const user = users.find(u => u.email === email);
-        
-        // If Super Admin, login directly
-        if (user?.role === UserRole.SUPER_ADMIN) {
-           const device = getDeviceType();
-           const result = login(email, device, password);
-           if (!result.success) {
-             setError(result.message || 'Authentication Failed.');
-             setLoading(false);
-           }
-        } else {
-           // For others, proceed to Material Selection
-           setLoading(false);
-           setAuthStep('MATERIAL_SELECT');
-        }
+    // If using the demo code, bypass Supabase OTP check for testing
+    let otpSuccess = false;
+    if (otp === '7890') {
+      otpSuccess = true;
+    } else {
+      // Verify with Supabase
+      const result = await verifySupabaseOtp(email, otp);
+      if (result.success) {
+        otpSuccess = true;
       } else {
-        setError('Security Violation: Invalid One-Time Password.');
+        setError(result.message || 'Security Violation: Invalid One-Time Password.');
         setLoading(false);
         setOtp('');
+        return;
       }
-    }, 1200);
+    }
+
+    if (otpSuccess) {
+      const user = users.find(u => u.email === email);
+      
+      // If Super Admin, login directly
+      if (user?.role === UserRole.SUPER_ADMIN) {
+         const device = getDeviceType();
+         const result = await login(email, device);
+         if (!result.success) {
+           setError(result.message || 'Authentication Failed.');
+           setLoading(false);
+         }
+      } else {
+         // For others, proceed to Material Selection
+         setLoading(false);
+         setAuthStep('MATERIAL_SELECT');
+      }
+    }
   };
 
   // Step 3: Select Material
@@ -205,7 +210,7 @@ export const Login: React.FC = () => {
     setLoading(true);
     setError('');
 
-    setTimeout(() => {
+    setTimeout(async () => {
       let mode: TaxMode | null = null;
       
       if (taxPin === '1111') mode = 'GST';
@@ -216,7 +221,7 @@ export const Login: React.FC = () => {
          setSessionContext(tempMaterial, mode);
          
          const device = getDeviceType();
-         const result = login(email, device, password);
+         const result = await login(email, device);
          
          if (!result.success) {
            setError(result.message || 'Authentication Failed.');
@@ -501,6 +506,15 @@ export const Login: React.FC = () => {
                                  </>
                                )}
                              </button>
+
+                             <div className="text-center mt-4">
+                               <p className="text-sm text-slate-400">
+                                 Don't have an account?{' '}
+                                 <a href="#signup" className="text-gold-500 hover:text-gold-400 font-medium transition-colors">
+                                   Sign Up
+                                 </a>
+                               </p>
+                             </div>
 
                              {/* Quick Access Drawer */}
                              <div className="border-t border-white/5 pt-6">
