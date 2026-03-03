@@ -1,0 +1,7 @@
+{
+  "name": "Remix: MAIN FILE",
+  "description": "An enterprise-grade jewellery inventory and management system featuring role-based access, inventory integrity, and secure transactions.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
